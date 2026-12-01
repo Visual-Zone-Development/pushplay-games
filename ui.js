@@ -1,4 +1,4 @@
-// pushplay runtime v33 — replaced by `update-runtime`; don't edit, extend from game.js.
+// pushplay runtime v34 — replaced by `update-runtime`; don't edit, extend from game.js.
 //
 // The kit's standard look for a game's screens: the title, the pause panel and the results,
 // drawn the way PushPlay's own launcher looks (dark ground, Chakra Petch titles, IBM Plex text,
@@ -60,6 +60,9 @@ export function loadFonts() {
   )
   return fontsLoading
 }
+
+/** Whether the launcher has been told the game draws its own pause button (ui.pauseButton). */
+let ownPauseSaid = false
 
 const GRAIN_SIZE = 160
 let grain = null
@@ -188,8 +191,15 @@ export function createUI({ fit, input, settings, theme = createTheme(), name = '
       ctx.restore()
     },
 
-    /** The on-screen pause button (two bars), for mouse and touch players. */
+    /**
+     * The on-screen pause button (two bars), for mouse and touch players. Drawing it tells the
+     * launcher the game has its own, so the launcher's ≡ doesn't sit in the same corner.
+     */
     pauseButton(ctx, r) {
+      if (!ownPauseSaid && typeof globalThis.pushplay?.ownPauseButton === 'function') {
+        ownPauseSaid = true
+        globalThis.pushplay.ownPauseButton()
+      }
       ctx.save()
       ctx.fillStyle = 'rgba(13,15,20,0.55)'
       ctx.beginPath()
