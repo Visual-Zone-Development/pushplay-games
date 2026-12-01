@@ -19,7 +19,8 @@
     "touch"
   ],
   "players": "1",
-  "tags": [
-    "starter"
+  "tags": [],
+  "genres": [
+    "casual"
   ]
 }
