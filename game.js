@@ -1,6 +1,8 @@
 // My Game: starter game. Replace the gameplay in play()/drawPlay() and keep the screens:
-// title (Play / Settings), pause (Resume / Restart / Settings / Quit to title), settings, game over.
+// title (Play / Settings), pause (Resume / Restart / Settings / Quit to title), settings, results.
 // Everything works with a controller, a keyboard, a mouse and touch through the runtime modules.
+// The screens are the kit's standard look (ui.js); make them this game's with its theme (colours)
+// and its key art on the title (drawKeyArt).
 import { input } from './input.js'
 import { createMenu } from './menu.js'
 import { fitCanvas } from './fit.js'
@@ -8,20 +10,28 @@ import { createAudio } from './audio.js'
 import { createSave, createSettings } from './save.js'
 import { createSettingsScreen } from './settings.js'
 import { drawPrompts } from './prompts.js'
+import { createTheme, createUI, glow } from './ui.js'
 import { createTouchControls } from './touch.js'
 
 const ID = 'my-game'
-// The drawing space: 1280×800 (a Deck's screen), or a phone's 720×1280 / 1280×720 for a phone game.
-const W = 1280
-const H = 800
+// The drawing space is at least 1280×800 (a Deck's screen), or a phone's 720×1280 / 1280×720 for a
+// phone game. fill makes it grow to the screen's shape, so a TV, a tablet or a tall phone has no
+// bars: W and H follow the screen (layout() runs on every resize), and what decides the game stays
+// inside the MIN_W × MIN_H in the middle (field()), so a bigger screen never makes it easier.
+const MIN_W = 1280
+const MIN_H = 800
 /** A phone game: thumbs on glass, a notch and a home bar (fit.safe), text that reads at arm's length. */
 const PHONE = false
 const canvas = document.getElementById('game')
-const fit = fitCanvas(canvas, { w: W, h: H, letterbox: '#0d0f14' })
+const fit = fitCanvas(canvas, { w: MIN_W, h: MIN_H, letterbox: '#0d0f14', fill: true })
 const ctx = fit.ctx
-input.attach(canvas, W, H)
+input.attach(canvas, MIN_W, MIN_H)
+let W = fit.w
+let H = fit.h
+/** The MIN_W × MIN_H area in the middle of the screen, where orbs appear. */
+const field = () => ({ x: (W - MIN_W) / 2, y: (H - MIN_H) / 2, w: MIN_W, h: MIN_H })
 
-const settings = createSettings(ID) // <id>-settings-v1: volumes, reduced shake, text size
+const settings = createSettings(ID) // <id>-settings-v1: volumes, reduced shake, text size, graphics (settings.data.quality: draw less on 'low')
 const audio = createAudio({ settings })
 const save = createSave(ID, 1, { best: 0 }) // <id>-save-v1
 // On-screen stick and A button for touch play; they only show while the player uses touch.
@@ -32,7 +42,11 @@ const TUNING = { speed: 460, radius: 24, roundSeconds: 30, orbRadius: 18 }
 /** Text sizes: phone text stays at 32px or more (the check's phone pass measures every fillText). */
 const UI = PHONE ? 1.35 : 1
 const PROMPT_SIZE = PHONE ? 44 : 24
-const MENU_WIDTH = Math.min(PHONE ? 560 : 420, W - 120)
+
+// The game's look: the kit's theme with this game's colours over it (accent marks what is
+// focused; info is a second colour for the art). ui draws the title, pause and results screens.
+const theme = createTheme({ accent: '#ffb547', info: '#5cc8ff' })
+const ui = createUI({ fit, input, settings, theme, name: 'My Game', tagline: 'Collect the orbs before the time runs out.', minText: PHONE ? 32 : 0 })
 
 const state = {
   screen: 'title', // title | playing | paused | settings | gameover
@@ -40,6 +54,8 @@ const state = {
   player: { x: W / 2, y: H / 2 },
   orb: { x: W / 3, y: H / 3 },
   score: 0,
+  /** The best before this round, for the results. */
+  best: 0,
   time: TUNING.roundSeconds,
   shake: 0
 }
@@ -48,13 +64,24 @@ const state = {
 window.__game = { state, TUNING, save, settings, get titleMenu() { return titleMenu }, get pauseMenu() { return pauseMenu }, get pauseButton() { return pauseButton() } }
 const debug = new URLSearchParams(location.search).has('debug')
 
-const menuOptions = { x: W / 2, width: MENU_WIDTH, height: PHONE ? 80 : 64, gap: PHONE ? 18 : 14 }
+// The focused row opens up to show its description and chips; ui.js places the menus.
 const titleMenu = createMenu(
   [
-    { id: 'play', label: 'Play' },
-    { id: 'settings', label: 'Settings' }
+    {
+      id: 'play',
+      label: 'Play',
+      verb: 'Play',
+      // A getter, so the button reads right for whatever the player holds.
+      get description() {
+        return `Hold ${input.label('a')} to boost.`
+      },
+      get chips() {
+        return [`${TUNING.roundSeconds} sec`, ...(save.data.best ? [{ text: `Best ${save.data.best}`, accent: true }] : [])]
+      }
+    },
+    { id: 'settings', label: 'Settings', secondary: true }
   ],
-  { ...menuOptions, y: H / 2 + 20 }
+  { style: 'console' }
 )
 const pauseMenu = createMenu(
   [
@@ -63,16 +90,30 @@ const pauseMenu = createMenu(
     { id: 'settings', label: 'Settings' },
     { id: 'title', label: 'Quit to title' }
   ],
-  { ...menuOptions, y: H / 2 - 60 }
+  { style: 'console' }
 )
 const overMenu = createMenu(
   [
     { id: 'again', label: 'Play again' },
-    { id: 'title', label: 'Title' }
+    { id: 'title', label: 'Title', button: 'b' }
   ],
-  { ...menuOptions, y: H / 2 + 40 }
+  { style: 'console', direction: 'row' }
 )
-const settingsScreen = createSettingsScreen({ settings, audio, x: W / 2, y: PHONE ? Math.max(190, fit.safe.top + 160) : 190, width: Math.min(680, W - 80) })
+const settingsScreen = createSettingsScreen({ settings, audio, style: 'console', name: 'My Game' })
+
+/** Keep the player and orb where they were in the middle when the screen changes shape. */
+function layout() {
+  const before = field()
+  W = fit.w
+  H = fit.h
+  const after = field()
+  for (const p of [state.player, state.orb]) {
+    p.x += after.x - before.x
+    p.y += after.y - before.y
+  }
+}
+layout()
+fit.onResize(layout)
 
 // On-screen pause button for mouse and touch players (a controller uses Start, a keyboard Esc).
 // Top-right, inside the safe area (a phone's notch and corners), ≥ 56×56.
@@ -99,13 +140,20 @@ function openSettings(from) {
   state.from = from
   state.screen = 'settings'
 }
+/** A new orb inside the middle area (and the phone's safe area), whatever the screen's shape. */
 function placeOrb() {
   const s = fit.safe
-  state.orb = { x: s.left + 80 + Math.random() * (W - s.left - s.right - 160), y: s.top + 120 + Math.random() * (H - s.top - s.bottom - 240) }
+  const f = field()
+  const x0 = Math.max(f.x, s.left) + 80
+  const x1 = Math.min(f.x + f.w, W - s.right) - 80
+  const y0 = Math.max(f.y, s.top) + 120
+  const y1 = Math.min(f.y + f.h, H - s.bottom) - 120
+  state.orb = { x: x0 + Math.random() * (x1 - x0), y: y0 + Math.random() * (y1 - y0) }
 }
 function endRound() {
   state.screen = 'gameover'
   overMenu.select('again')
+  state.best = save.data.best
   if (state.score > save.data.best) {
     save.data.best = state.score
     save.save()
@@ -177,10 +225,33 @@ function play(dt) {
   }
 }
 
-const font = (weight, px) => `${weight} ${Math.round(px * UI * settings.data.textScale)}px system-ui, sans-serif`
+const font = (weight, px) => ui.font('display', weight, px * UI)
 const promptSize = () => PROMPT_SIZE * settings.data.textScale
-/** The title, sized to fit the width of the space. */
-const titleFont = () => `800 ${Math.min(84, Math.floor(W / 8))}px system-ui, sans-serif`
+
+/**
+ * The title's key art, in the right side of the screen (the top on a tall one): draw what the game
+ * is about, large, in its colours. This one shows the starter's orbs and player.
+ */
+function drawKeyArt(ctx, r) {
+  ctx.fillStyle = '#121726'
+  ctx.fillRect(r.x, r.y, r.w, r.h)
+  glow(ctx, r.x + r.w * 0.7, r.y + r.h * 0.3, r.w * 0.55, theme.accent, 0.28)
+  glow(ctx, r.x + r.w * 0.4, r.y + r.h * 0.85, r.w * 0.6, theme.info, 0.2)
+  const orb = (x, y, rad, color) => {
+    const g = ctx.createRadialGradient(x - rad * 0.35, y - rad * 0.35, rad * 0.1, x, y, rad)
+    g.addColorStop(0, '#ffffff')
+    g.addColorStop(0.35, color)
+    g.addColorStop(1, '#0d0f14')
+    ctx.fillStyle = g
+    ctx.beginPath()
+    ctx.arc(x, y, rad, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  orb(r.x + r.w * 0.78, r.y + r.h * 0.28, r.h * 0.06, theme.info)
+  orb(r.x + r.w * 0.55, r.y + r.h * 0.62, r.h * 0.045, theme.info)
+  orb(r.x + r.w * 0.88, r.y + r.h * 0.7, r.h * 0.035, theme.info)
+  orb(r.x + r.w * 0.66, r.y + r.h * 0.42, r.h * 0.11, theme.accent)
+}
 
 function draw() {
   const safe = fit.safe
@@ -192,34 +263,33 @@ function draw() {
   ctx.textBaseline = 'middle'
 
   if (state.screen === 'title') {
-    ctx.fillStyle = '#eef0f5'
-    ctx.font = titleFont()
-    ctx.fillText('My Game', W / 2, H / 2 - 150)
-    ctx.font = font(500, 26)
-    ctx.fillStyle = '#9aa3b5'
-    ctx.fillText(`Collect orbs for ${TUNING.roundSeconds} seconds${save.data.best ? ` · Best ${save.data.best}` : ''}`, W / 2, H / 2 - 70)
-    titleMenu.draw(ctx, font(600, 30))
-    drawPrompts(ctx, input, [['a', 'Choose'], ['menu', 'Pause in game']], { x: W / 2, y: H - safe.bottom - 40, size: promptSize() })
+    ui.title(ctx, { menu: titleMenu, art: drawKeyArt })
   } else if (state.screen === 'settings') {
-    settingsScreen.draw(ctx, { font: font(600, 28) })
-    drawPrompts(ctx, input, [['left', 'Change'], ['b', 'Back']], { x: W / 2, y: H - safe.bottom - 40, size: promptSize() })
+    settingsScreen.draw(ctx, { ui })
+  } else if (state.screen === 'gameover') {
+    const best = state.score > state.best
+    ui.results(ctx, {
+      menu: overMenu,
+      score: state.score,
+      badge: best && state.score > 0 ? 'New best' : '',
+      line: best ? (state.best ? `${state.score - state.best} more than your last best.` : 'Your first score.') : `Best ${state.best}${state.best - state.score <= 2 ? `: ${state.best - state.score} away.` : '.'}`,
+      stats: [
+        { label: 'Orbs', value: state.score },
+        { label: 'Seconds', value: TUNING.roundSeconds },
+        { label: 'Best', value: save.data.best, accent: true }
+      ]
+    })
   } else {
     drawPlay()
-    if (state.screen === 'paused' || state.screen === 'gameover') {
-      ctx.fillStyle = 'rgba(0,0,0,0.6)'
-      ctx.fillRect(0, 0, W, H)
-      ctx.fillStyle = '#eef0f5'
-      ctx.font = font(700, 60)
-      if (state.screen === 'paused') {
-        ctx.fillText('Paused', W / 2, H / 2 - 150)
-        pauseMenu.draw(ctx, font(600, 30))
-      } else {
-        ctx.fillText(`${state.score} orbs`, W / 2, H / 2 - 80)
-        ctx.font = font(500, 28)
-        ctx.fillStyle = '#c9cfdb'
-        ctx.fillText(`Best ${save.data.best}`, W / 2, H / 2 - 20)
-        overMenu.draw(ctx, font(600, 30))
-      }
+    if (state.screen === 'paused') {
+      ui.pause(ctx, {
+        menu: pauseMenu,
+        stats: [
+          { label: 'Orbs', value: state.score },
+          { label: 'Time left', value: `${Math.ceil(state.time)}s` },
+          { label: 'Best', value: save.data.best, accent: true }
+        ]
+      })
     }
   }
   ctx.restore()
@@ -238,26 +308,17 @@ function drawPlay() {
   ctx.fill()
 
   // HUD inside the safe area: a phone's notch or rounded corners never cover it.
-  ctx.fillStyle = '#eef0f5'
+  ctx.fillStyle = theme.text
   ctx.font = font(700, 32)
   ctx.textAlign = 'left'
   ctx.fillText(`Orbs ${state.score}`, safe.left + 32, safe.top + 56)
   ctx.textAlign = 'right'
-  ctx.fillStyle = state.time < 5 ? '#ff7a6b' : '#eef0f5'
+  ctx.fillStyle = state.time < 5 ? theme.bad : theme.text
   ctx.fillText(`${Math.ceil(state.time)}s`, W - safe.right - 120, safe.top + 56)
   if (state.screen === 'playing') {
     touch.draw(ctx)
-    // Pause button: two bars, top-right, clear of the outermost 32px.
-    const b = pauseButton()
-    ctx.fillStyle = 'rgba(255,255,255,0.12)'
-    ctx.beginPath()
-    ctx.roundRect(b.x, b.y, b.w, b.h, 12)
-    ctx.fill()
-    ctx.fillStyle = '#eef0f5'
-    ctx.fillRect(b.x + 18, b.y + 16, 7, 24)
-    ctx.fillRect(b.x + 31, b.y + 16, 7, 24)
-    // The on-screen controls say what A does; the prompt row is for the other devices.
-    if (!touch.visible) drawPrompts(ctx, input, [['a', 'Boost'], ['menu', 'Pause']], { x: W / 2, y: H - safe.bottom - 40, size: promptSize() })
+    // Pause button: top-right, clear of the outermost 32px.
+    ui.pauseButton(ctx, pauseButton())
   }
 }
 
