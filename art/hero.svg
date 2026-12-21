@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="900" viewBox="0 0 3840 900">
+<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="1240" viewBox="0 0 3840 1240">
   <!-- PLACEHOLDER ART: replace this file with a real hero for the game (sizes and rules: "The art" in the build guide). -->
   <!-- The build also draws the banner (3840×640) and landscape (1920×1080) from this file, cropped from its middle:
        the key visual sits in the middle 40% of the width and the top 55% of the height, and the lower left stays dark for the title. -->
@@ -12,9 +12,9 @@
       <stop offset="1" stop-color="#0d0f14" stop-opacity="0.7"/>
     </linearGradient>
   </defs>
-  <rect width="3840" height="900" fill="#1d2440"/>
+  <rect width="3840" height="1240" fill="#1d2440"/>
   <circle cx="1880" cy="170" r="330" fill="#2e5bff"/>
   <circle cx="2260" cy="360" r="130" fill="#ffb547"/>
-  <rect width="3840" height="900" fill="url(#floor)"/>
-  <rect width="3840" height="900" fill="url(#shade)" transform="matrix(-1 0 0 1 3840 0)"/>
+  <rect width="3840" height="1240" fill="url(#floor)"/>
+  <rect width="3840" height="1240" fill="url(#shade)" transform="matrix(-1 0 0 1 3840 0)"/>
 </svg>

@@ -13,7 +13,7 @@ import { drawPrompts } from './prompts.js'
 import { createTheme, createUI, glow } from './ui.js'
 import { createTouchControls } from './touch.js'
 
-const ID = 'my-game'
+const { id: ID } = await fetch(new URL('./pushplay.json', import.meta.url)).then(response => response.json())
 // The drawing space is at least 1280×800 (a Deck's screen), or a phone's 720×1280 / 1280×720 for a
 // phone game. fill makes it grow to the screen's shape, so a TV, a tablet or a tall phone has no
 // bars: W and H follow the screen (layout() runs on every resize), and what decides the game stays
@@ -46,7 +46,8 @@ const PROMPT_SIZE = PHONE ? 44 : 24
 // The game's look: the kit's theme with this game's colours over it (accent marks what is
 // focused; info is a second colour for the art). ui draws the title, pause and results screens.
 const theme = createTheme({ accent: '#ffb547', info: '#5cc8ff' })
-const ui = createUI({ fit, input, settings, theme, name: 'My Game', tagline: 'Collect the orbs before the time runs out.', minText: PHONE ? 32 : 0 })
+// template: the layout of the title, pause and results (console, marquee, storybook, party, cinematic, zen).
+const ui = createUI({ fit, input, settings, theme, template: 'console', name: 'My Game', tagline: 'Collect the orbs before the time runs out.', minText: PHONE ? 32 : 0 })
 
 const state = {
   screen: 'title', // title | playing | paused | settings | gameover
@@ -64,7 +65,7 @@ const state = {
 window.__game = { state, TUNING, save, settings, get titleMenu() { return titleMenu }, get pauseMenu() { return pauseMenu }, get pauseButton() { return pauseButton() } }
 const debug = new URLSearchParams(location.search).has('debug')
 
-// The focused row opens up to show its description and chips; ui.js places the menus.
+// The rows keep their size and place; the focused one's description and chips show under them. ui.js places the menus.
 const titleMenu = createMenu(
   [
     {
@@ -99,7 +100,7 @@ const overMenu = createMenu(
   ],
   { style: 'console', direction: 'row' }
 )
-const settingsScreen = createSettingsScreen({ settings, audio, style: 'console', name: 'My Game' })
+const settingsScreen = createSettingsScreen({ settings, audio, input, style: 'console', name: 'My Game' })
 
 /** Keep the player and orb where they were in the middle when the screen changes shape. */
 function layout() {
