@@ -1,4 +1,4 @@
-// pushplay runtime v33 — replaced by `update-runtime`; don't edit, extend from game.js.
+// pushplay runtime v56 — replaced by `update-runtime`; don't edit, extend from game.js.
 //
 // A ready-made settings screen (master / music / SFX volume, reduced screen shake, text size,
 // graphics) built on menu.js, so it works with every input. Reachable from the title and the
@@ -13,10 +13,15 @@
 // style: 'console' is the kit's standard look (with ui.js): the settings in sections down the left
 // (Sound, Display, Accessibility, and the game's own), every choice of a row shown at once, and the
 // focused row explained at the bottom. An extra item can say which `section` it goes in (default
-// `gameSection`, 'Game') and carry a `description`. Draw it with screen.draw(ctx, { ui }).
+// `gameSection`, 'Game') and carry a `description`. Draw it with screen.draw(ctx, { ui }): it wears
+// the ui's template and theme (its colours, fonts, corner radius, panel, texture and focus mark).
 // Controller and keys: up/down pick a section, A or right go into it, up/down pick a row,
 // left/right change it, B goes back out (and from the sections, leaves). LB/RB switch sections.
 // Mouse and touch: click a section, click a choice, click along a volume bar; Back at the top.
+//
+// Pass input and a Controller section gets "Swap A/B and X/Y" (settings.data.faceButtons: Auto, Off,
+// On; see input.js on asking which button is A); the saved choice is applied when the screen is
+// made (input.setFaceButtons), so make the screen at startup.
 //
 // Graphics is settings.data.quality: Low, Medium or High. It starts where createSettings put it
 // (Low on a device the launcher or the app calls slow, otherwise High) and is saved once the
@@ -27,7 +32,7 @@ import { createMenu } from './menu.js'
 
 const pct = (v) => `${Math.round(v * 100)}%`
 
-export function createSettingsScreen({ settings, audio, extra = [], title = 'Settings', x = 640, y = 190, width = 680, style, gameSection = 'Game', name = '' } = {}) {
+export function createSettingsScreen({ settings, audio, input, extra = [], title = 'Settings', x = 640, y = 190, width = 680, style, gameSection = 'Game', name = '' } = {}) {
   const data = settings.data
   const volume = (id, label) => ({
     id,
@@ -61,6 +66,7 @@ export function createSettingsScreen({ settings, audio, extra = [], title = 'Set
       ],
       onChange: (v) => (data.textScale = v)
     },
+    ...(input ? [faceButtonsRow(data, input)] : []),
     // A game's own item with the same id takes this row's place.
     ...(extra.some((item) => item.id === 'quality')
       ? []
@@ -121,17 +127,39 @@ export function createSettingsScreen({ settings, audio, extra = [], title = 'Set
   }
 }
 
+/** The Swap A/B and X/Y row; applies the saved choice now, so a game that makes its screen at startup has it from the first frame. */
+function faceButtonsRow(data, input) {
+  const value = ['auto', 'on', 'off'].includes(data.faceButtons) ? data.faceButtons : 'auto'
+  input.setFaceButtons(value)
+  return {
+    id: 'faceButtons',
+    label: 'Swap A/B and X/Y',
+    type: 'choice',
+    value,
+    options: [
+      { value: 'auto', label: 'Auto' },
+      { value: 'off', label: 'Off' },
+      { value: 'on', label: 'On' }
+    ],
+    onChange: (v) => {
+      data.faceButtons = v
+      input.setFaceButtons(v)
+    }
+  }
+}
+
 const VALUE_TYPES = new Set(['toggle', 'range', 'choice'])
-const SECTION_OF = { master: 'Sound', music: 'Sound', sfx: 'Sound', textScale: 'Display', quality: 'Display', reducedShake: 'Accessibility' }
+const SECTION_OF = { master: 'Sound', music: 'Sound', sfx: 'Sound', textScale: 'Display', quality: 'Display', reducedShake: 'Accessibility', faceButtons: 'Controller' }
 const DESCRIPTION_OF = {
   master: 'Everything the game plays, at once.',
   music: 'The music, under the sound effects.',
   sfx: 'Every sound the game makes, other than the music.',
   textScale: 'Makes every word in the game bigger.',
   quality: 'Low draws less: for an older device, or to save battery.',
-  reducedShake: 'Keeps the screen still when something hits hard.'
+  reducedShake: 'Keeps the screen still when something hits hard.',
+  faceButtons: 'Auto asks you to press A the first time you use a controller that could have it at the bottom or on the right, and remembers it. Choose Auto again to be asked again.'
 }
-const SECTION_ORDER = ['Sound', 'Display', 'Accessibility']
+const SECTION_ORDER = ['Sound', 'Display', 'Controller', 'Accessibility']
 
 /** The console look: see the header. Same calls as the classic screen: update(input, dt), draw(ctx, { ui }). */
 function createConsoleSettings({ settings, items, extra, title, gameSection, name }) {
@@ -267,18 +295,24 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
       g.addColorStop(1, 'rgba(255,255,255,0)')
       ctx.fillStyle = g
       ctx.fillRect(0, 0, W, H)
+      ui.texture(ctx)
+      const look = ui.look
+      const radius = look.radius
+      // Words straight on the ground: a theme whose text is made for light panels (Storybook) still shows.
+      const onGround = (c) => ui.readable(c, t.ground)
+      const markedText = look.focus === 'soft' || look.focus === 'line' ? onGround(t.text) : t.text
       ctx.textBaseline = 'middle'
       ctx.textAlign = 'left'
 
       // Header: the title, the game's name, and Back.
       const headY = tall ? 96 : 92
       ctx.font = ui.font('display', 700, 56)
-      ctx.fillStyle = t.text
+      ctx.fillStyle = onGround(t.text)
       ctx.fillText(title, m, headY)
       const tw = ctx.measureText(title).width
       if (name && !tall) {
         ctx.font = ui.font('body', 400, 18)
-        ctx.fillStyle = t.muted
+        ctx.fillStyle = onGround(t.muted)
         ctx.fillText(name, m + tw + 20, headY + ui.px(56) * 0.12)
       }
       ctx.font = ui.font('body', 500, 18)
@@ -290,7 +324,7 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
       hit.back = back
       ctx.fillStyle = hover === 'back' ? t.raised : t.surface
       ctx.beginPath()
-      ctx.roundRect(back.x, back.y, back.w, back.h, 12)
+      ctx.roundRect(back.x, back.y, back.w, back.h, ui.radius(12))
       ctx.fill()
       let bx = back.x + 20
       if (gw) bx += ui.glyph(ctx, 'b', bx, headY, { filled: false }) + 12
@@ -308,13 +342,13 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
           const sw = ctx.measureText(sec.name).width + 36
           const r = { x, y: top, w: sw, h: th }
           hit.sections.push(r)
-          if (i === si) {
+          if (i === si && look.focus === 'bar') {
             ctx.fillStyle = t.surface
             ctx.fillRect(r.x, r.y, r.w, r.h)
             ctx.fillStyle = focus === 'sections' ? t.accent : t.muted
             ctx.fillRect(r.x, r.y + r.h - 3, r.w, 3)
-          }
-          ctx.fillStyle = i === si ? t.text : t.muted
+          } else if (i === si) ui.focusMark(ctx, r, { strong: focus === 'sections', inset: 0 })
+          ctx.fillStyle = i === si ? (look.focus === 'bar' ? t.text : markedText) : onGround(t.muted)
           ctx.fillText(sec.name, x + 18, top + th / 2 + 1)
           x += sw + 6
         })
@@ -325,27 +359,27 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
         sections.forEach((sec, i) => {
           const r = { x: m, y: top + i * sh, w: sw, h: sh }
           hit.sections.push(r)
-          if (i === si || hover === `s${i}`) {
-            ctx.fillStyle = i === si ? t.surface : 'rgba(255,255,255,0.03)'
-            ctx.fillRect(r.x, r.y, r.w, r.h)
+          if (i !== si && hover === `s${i}`) {
+            ctx.fillStyle = 'rgba(255,255,255,0.03)'
+            ctx.beginPath()
+            ctx.roundRect(r.x, r.y, r.w, r.h, Math.min(radius, r.h / 2))
+            ctx.fill()
           }
-          if (i === si) {
-            ctx.fillStyle = focus === 'sections' ? t.accent : t.muted
-            ctx.fillRect(r.x, r.y, focus === 'sections' ? 4 : 3, r.h)
-          }
+          if (i === si) ui.focusMark(ctx, r, { strong: focus === 'sections', inset: look.focus === 'bar' ? 0 : 2, fill: t.surface })
           ctx.font = ui.font('body', i === si ? 600 : 500, 22)
-          ctx.fillStyle = i === si ? t.text : t.muted
+          ctx.fillStyle = i === si ? markedText : onGround(t.muted)
           ctx.fillText(sec.name, r.x + 20, r.y + r.h / 2 + 1)
         })
         panel = { x: m + sw + 44, y: top, w: W - m * 2 - sw - 44, h: H - top - 64 }
       }
 
       // The panel: rows, then the focused row's description at the bottom.
-      ctx.fillStyle = t.surface
-      ctx.fillRect(panel.x, panel.y, panel.w, panel.h)
-      ctx.strokeStyle = t.line
-      ctx.lineWidth = 1
-      ctx.strokeRect(panel.x + 0.5, panel.y + 0.5, panel.w - 1, panel.h - 1)
+      ui.panel(ctx, panel, { shadow: false })
+      // Everything in the panel stays inside its corners.
+      ctx.save()
+      ctx.beginPath()
+      ctx.roundRect(panel.x, panel.y, panel.w, panel.h, radius)
+      ctx.clip()
       const list = rows()
       const focusedRow = list[ri]
       const desc = (focus === 'rows' ? focusedRow : list[0])?.description
@@ -368,12 +402,7 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
         const on = focus === 'rows' && i === ri
         const entry = { index: i, rect: r, segments: null, bar: null }
         hit.rows.push(entry)
-        if (on) {
-          ctx.fillStyle = t.raised
-          ctx.fillRect(r.x, r.y, r.w, r.h)
-          ctx.fillStyle = t.accent
-          ctx.fillRect(r.x, r.y, 4, r.h)
-        }
+        if (on) ui.focusMark(ctx, r, { inset: look.focus === 'bar' ? 0 : 8 })
         if (k < fit - 1 || i < list.length - 1) {
           ctx.fillStyle = t.line
           ctx.fillRect(r.x, r.y + r.h - 1, r.w, 1)
@@ -397,7 +426,9 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
           const filled = Math.round(k2 * n)
           for (let j = 0; j < n; j++) {
             ctx.fillStyle = j < filled ? (on ? t.accent : t.text2) : t.line
-            ctx.fillRect(barX + j * (bw + gap), cy - barH / 2, bw, barH)
+            ctx.beginPath()
+            ctx.roundRect(barX + j * (bw + gap), cy - barH / 2, bw, barH, Math.min(radius, 4))
+            ctx.fill()
           }
           entry.bar = { x: barX, y: cy - barH / 2 - 10, w: n * bw + (n - 1) * gap, h: barH + 20 }
           ctx.textAlign = 'right'
@@ -455,9 +486,16 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
                 sx += 10
                 ctx.font = ui.font('body', 500, 17)
               }
+              // Square segments in a square look; a rounded pill in a rounded one.
+              const segRadius = Math.min(radius, sh / 2)
+              const outline = () => {
+                ctx.beginPath()
+                ctx.roundRect(sx + 0.5, cy - sh / 2 + 0.5, total - 1, sh - 1, segRadius)
+              }
               ctx.strokeStyle = on ? t.accent : t.lineStrong
               ctx.lineWidth = 1
-              ctx.strokeRect(sx + 0.5, cy - sh / 2 + 0.5, total - 1, sh - 1)
+              outline()
+              ctx.stroke()
               entry.segments = []
               let x = sx
               it.options.forEach((o, j) => {
@@ -465,9 +503,14 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
                 const seg = { x, y: cy - sh / 2, w: widths[j], h: sh }
                 entry.segments.push({ rect: { x, y: r.y, w: widths[j], h: r.h }, value: o.value })
                 if (picked) {
+                  ctx.save()
+                  outline()
+                  ctx.clip()
                   ctx.fillStyle = on ? t.accent : t.line
                   ctx.fillRect(seg.x, seg.y, seg.w, seg.h)
-                  if (!on) {
+                  ctx.restore()
+                  // The straight underline only on a square segment (an accent edge never bends round a corner).
+                  if (!on && !segRadius) {
                     ctx.fillStyle = t.text2
                     ctx.fillRect(seg.x, seg.y + seg.h - 3, seg.w, 3)
                   }
@@ -502,8 +545,9 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
       }
       if (footH) {
         const fy = panel.y + panel.h - footH
-        ctx.fillStyle = t.ground
-        ctx.globalAlpha = 0.45
+        // A shade of the ground under the description; on paper, a shade of the ink.
+        ctx.fillStyle = look.panel === 'paper' ? t.text : t.ground
+        ctx.globalAlpha = look.panel === 'paper' ? 0.06 : 0.45
         ctx.fillRect(panel.x + 1, fy, panel.w - 2, footH - 1)
         ctx.globalAlpha = 1
         ctx.fillStyle = t.line
@@ -520,6 +564,7 @@ function createConsoleSettings({ settings, items, extra, title, gameSection, nam
         ctx.fillStyle = t.text2
         descLines.forEach((line, i) => ctx.fillText(line, panel.x + 66, fy + 24 + ui.px(19) * 0.7 + i * ui.px(19) * 1.45))
       }
+      ctx.restore()
       ctx.restore()
     }
   }

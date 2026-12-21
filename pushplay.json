@@ -4,6 +4,9 @@
   "name": "My Game",
   "description": "A starter game: a title screen, a pause menu and settings that work with every input. Make it yours.",
   "version": "0.1.0",
+  "whatsNew": {
+    "0.1.0": "The first playable version"
+  },
   "entry": {
     "web": "index.html"
   },

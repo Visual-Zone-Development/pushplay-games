@@ -1,4 +1,4 @@
-// pushplay runtime v33 — replaced by `update-runtime`; don't edit, extend from game.js.
+// pushplay runtime v54 — replaced by `update-runtime`; don't edit, extend from game.js.
 //
 // A vertical menu that works the same with a controller, a keyboard, a mouse and touch:
 //   d-pad / stick / arrows / WASD move, A / Space / Enter choose, B / Backspace / right-click
@@ -22,13 +22,37 @@
 // for a pause menu without 'resume') with createMenu(items, { quitToLibrary: false | true }).
 //
 // Two looks. style: 'console' is the kit's standard (ui.js draws the screens around it): square,
-// left-aligned rows; the focused row is raised, marked by a straight accent bar, and opens up to
-// show its item's `description` and `chips` (['60 SEC', { text: 'BEST 340', accent: true }]), with
-// the button that does it (`verb`, default 'Select') beside it. `secondary: true` items (Settings,
-// Quit to library) sit smaller under a rule. direction: 'row' lays the items out as buttons side by
+// left-aligned rows; the focused row is raised and marked by a straight accent bar, with the
+// button that does it (`verb`, default 'Select') beside it. Rows never change size or place when
+// the focus moves: what the focused item has to add, its `description` and `chips`
+// (['60 SEC', { text: 'BEST 340', accent: true }]), shows in one fixed place under the rows
+// (menu.detailRect()). `secondary: true` items (Settings, Quit to library) sit smaller under a rule. direction: 'row' lays the items out as buttons side by
 // side (a results screen: Play again, Choose a level); left/right move between them, and an item
 // with `button: 'b'` shows B, which the menu returns as 'back'. Draw it with menu.draw(ctx, { ui }).
 // Without style, the classic look: centred rounded buttons, menu.draw(ctx, font).
+//
+// A look of its own: the menu templates in ui-templates.js give a menu their look with
+// menu.place({ ..., look }). A look says where each item sits and draws them; the menu still does
+// every input. look = { rect(i, box), height?(box), nav?: 'list' | 'row' | 'grid', detail?, draw(ctx, d) }:
+// box is { x, y, width, padX, items, row, sz } (sz(px) scales a size by Text size), and d is
+// { ui, menu, box, hovered, rect, display, sz, detail() }. rect(i) must not depend on the focus, so
+// nothing moves when it does. 'list' moves up and down and changes values with left and right;
+// 'row' and 'grid' move to the nearest item in each of the four directions (tiles, buttons in a row).
+//
+// Two more things a look may have, for layouts the nearest item gets wrong. Without them a menu
+// behaves as it always did.
+//   lane?(i, box): which lane item i is in (any value: 'rail', 'cards', 0, 1). With 'row' or 'grid',
+//     up and down then stay in the focused item's lane and wrap inside it; left and right still go
+//     to the nearest item of any lane. For a side rail beside a page of cards: down from the last
+//     card stays on the cards, and only left and right cross between the two.
+//   clip?(i, box): the area item i shows in, { x, y, w, h }, for a part that scrolls (null or
+//     nothing for an item that doesn't scroll, such as the rail). A click, tap or hover counts only
+//     inside it, so an item scrolled under a header or the foot can't be picked. When the focus
+//     moves (arrows, stick, menu.select) to an item that isn't wholly inside it, the menu calls
+//   scrollBy?(dx, dy, i): how far to scroll to bring item i into view. The look owns the scroll
+//     position: add dx and dy to it, so that rect(i) comes back moved by -dx, -dy from this call
+//     on (ease what is drawn in draw(), not in rect()). An item taller or wider than its area is
+//     lined up with the area's top or left.
 
 const VALUE_TYPES = new Set(['toggle', 'range', 'choice'])
 export const QUIT_TO_LIBRARY = 'quit-to-library'
@@ -76,21 +100,46 @@ export function createMenu(items, options = {}) {
   }
   let selected = Math.max(0, items.findIndex((i) => !i.disabled))
   let hovered = -1
+  /** A template's look (see the header), set with place({ look }); null for the menu's own. */
+  let look = null
 
   // The console look's sizes, in game px: text scales with the Text size setting (o.scale, from
   // ui.scale when drawn) and never drops under o.minText.
   const sz = (v) => Math.max(o.minText, Math.round(v * o.scale))
-  /** Console rows: height of item i, which grows when it is focused and has more to say. */
+  /** Console rows: height of item i. The same whether it is focused or not, so nothing moves. */
   const consoleHeight = (i) => {
     const it = items[i]
     if (row) return Math.max(sz(21) * 2.9, 56)
     if (it.secondary) return Math.max(sz(22) * 2.2, 44) + (i > 0 && !items[i - 1].secondary ? 21 : 0)
-    if (i !== selected) return Math.max(sz(28) * 2.1, 52)
-    let h = Math.max(sz(34) * 1.15, 40) + 36
-    if (it.description) h += sz(19) * 1.5
-    if (it.chips?.length) h += sz(15) + 26
-    return h
+    return Math.max(sz(28) * 2.1, 52)
   }
+  /** A description under the rows wraps to this many lines at most. */
+  const DETAIL_LINES = 2
+  const DETAIL_GAP = 18
+  const detailLineHeight = () => sz(19) * 1.4
+  const chipHeight = () => sz(15) + 12
+  /**
+   * The place under the rows where the focused item's description and chips show. Its size
+   * depends on what the menu's items could show, never on which one is focused: room for a
+   * description if any item has one, and for a row of chips if any has those.
+   */
+  const detailHeight = () => {
+    if (look ? !look.detail : !consoleStyle || row) return 0
+    const lines = items.some((it) => it.description) ? DETAIL_LINES * detailLineHeight() : 0
+    const chips = items.some((it) => it.chips?.length) ? chipHeight() + 12 : 0
+    return lines || chips ? DETAIL_GAP + lines + chips : 0
+  }
+  const rowsHeight = () => {
+    if (look) {
+      if (look.height) return look.height(box())
+      return items.reduce((bottom, _, i) => Math.max(bottom, rect(i).y + rect(i).h), o.y) - o.y
+    }
+    if (!consoleStyle) return items.length * (o.height + o.gap) - (items.length ? o.gap : 0)
+    if (row) return stacked() ? items.length * (consoleHeight(0) + 20) - 20 : consoleHeight(0)
+    return items.reduce((sum, _, i) => sum + consoleHeight(i), 0)
+  }
+  const detailRect = () => ({ x: o.x, y: o.y + (consoleStyle || look ? rowsHeight() : 0), w: o.width, h: detailHeight() })
+  const box = () => ({ x: o.x, y: o.y, width: o.width, padX: o.padX, items, row, sz })
   /** Console row-direction buttons: their widths, measured when drawn (estimated before). */
   const buttonWidths = []
   /** Row buttons that don't fit side by side in o.width stack, full width (a phone held upright). */
@@ -109,10 +158,24 @@ export function createMenu(items, options = {}) {
     return { x: o.x, y: y + rule, w: o.width, h: consoleHeight(i) - rule }
   }
   const estimate = (i) => sz(21) * 0.6 * String(items[i].label).length + sz(21) * 4
-  const rect = (i) => (consoleStyle ? consoleRect(i) : { x: o.x - o.width / 2, y: o.y + i * (o.height + o.gap), w: o.width, h: o.height })
+  const rect = (i) => (look ? look.rect(i, box()) : consoleStyle ? consoleRect(i) : { x: o.x - o.width / 2, y: o.y + i * (o.height + o.gap), w: o.width, h: o.height })
+  const inside = (p, r) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
+  /** The area item i shows in, when the look scrolls it (look.clip); null for everything else. */
+  const clip = (i) => look?.clip?.(i, box()) ?? null
   const hit = (p, i) => {
+    const c = clip(i)
+    return inside(p, rect(i)) && (!c || inside(p, c))
+  }
+  /** After the focus moved to item i: tell a look that scrolls how far to scroll to show it whole. */
+  const reveal = (i) => {
+    const c = clip(i)
+    if (!c || !items[i]) return
     const r = rect(i)
-    return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
+    // Past the far edge it scrolls forward; past the near edge, or too big to fit, back to its start.
+    const along = (start, size, from, room) => (start < from || size > room ? start - from : start + size > from + room ? start + size - from - room : 0)
+    const dx = along(r.x, r.w, c.x, c.w)
+    const dy = along(r.y, r.h, c.y, c.h)
+    if (dx || dy) look.scrollBy?.(dx, dy, i)
   }
   const move = (dir) => {
     for (let n = 1; n <= items.length; n++) {
@@ -121,6 +184,37 @@ export function createMenu(items, options = {}) {
       const j = ((i % items.length) + items.length) % items.length
       if (!items[j].disabled) return (selected = j)
     }
+  }
+  /**
+   * Move to the nearest item in a direction (dx or dy is -1 or 1). Past the edge it wraps round to
+   * the furthest item the other way, nearest in line; with nothing that way at all (down in a single
+   * row of buttons) it stays. In a look with lanes, up and down only see the focused item's lane.
+   */
+  const moveTo = (dx, dy) => {
+    const centre = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 })
+    const from = centre(rect(selected))
+    // A look with lanes: up and down keep to the focused item's lane; left and right may cross.
+    const lane = dy && look?.lane ? (i) => look.lane(i, box()) : null
+    const home = lane?.(selected)
+    const pick = (wrap) => {
+      let best = -1
+      let bestScore = Infinity
+      items.forEach((it, i) => {
+        if (i === selected || it.disabled) return
+        if (lane && lane(i) !== home) return
+        const to = centre(rect(i))
+        const along = (dx ? (to.x - from.x) * dx : (to.y - from.y) * dy) * (wrap ? -1 : 1)
+        if (along < 1) return
+        const score = (wrap ? -along : along) + 2 * (dx ? Math.abs(to.y - from.y) : Math.abs(to.x - from.x))
+        if (score < bestScore) {
+          bestScore = score
+          best = i
+        }
+      })
+      return best
+    }
+    const next = pick(false) >= 0 ? pick(false) : o.wrap ? pick(true) : -1
+    if (next >= 0) selected = next
   }
   const round = (v, step) => Number((Math.round(v / step) * step).toFixed(6))
   /** Change a value item by dir (-1/1). Returns true when it's a value item. */
@@ -157,10 +251,13 @@ export function createMenu(items, options = {}) {
     if (row) {
       items.forEach((it, i) => {
         const on = i === selected
-        ctx.font = ui.font('body', on ? 600 : 500, 21)
         const button = it.button ?? (on ? 'a' : null)
         const glyphW = button && (ui.glyph(ctx, button, -9999, -9999) || 0)
-        buttonWidths[i] = Math.ceil(ctx.measureText(it.label).width + (glyphW ? glyphW + 14 : 0) + 48)
+        // Its width is the one it has when focused (bolder, with the A beside it), so nothing moves.
+        ctx.font = ui.font('body', 600, 21)
+        const widest = ui.glyph(ctx, it.button ?? 'a', -9999, -9999) || 0
+        buttonWidths[i] = Math.ceil(ctx.measureText(it.label).width + (widest ? widest + 14 : 0) + 48)
+        ctx.font = ui.font('body', on ? 600 : 500, 21)
         const r = rect(i)
         ctx.globalAlpha = it.disabled ? 0.4 : 1
         if (on) {
@@ -180,7 +277,7 @@ export function createMenu(items, options = {}) {
         }
         ctx.fillStyle = on ? t.accent : t.raised
         ctx.beginPath()
-        ctx.roundRect(r.x, r.y, r.w, r.h, 12)
+        ctx.roundRect(r.x, r.y, r.w, r.h, ui.radius?.(12) ?? 12)
         ctx.fill()
         if (i === hovered && !on) {
           ctx.strokeStyle = t.lineStrong
@@ -225,43 +322,13 @@ export function createMenu(items, options = {}) {
       }
       const x = r.x + o.padX
       const right = r.x + r.w - Math.max(24, o.padX - 6)
-      if (on && !it.secondary) {
-        let y = r.y + 18 + sz(34) * 0.55
-        ctx.font = ui.font('display', 700, 34)
-        ctx.fillStyle = t.text
-        ctx.fillText(it.label, x, y)
-        drawAction(ctx, ui, it, right, y)
-        if (it.description) {
-          y += sz(34) * 0.6 + sz(19) * 0.95
-          ctx.font = ui.font('body', 400, 19)
-          ctx.fillStyle = t.text2
-          ctx.fillText(it.description, x, y, r.w - o.padX * 2)
-        }
-        if (it.chips?.length) {
-          y += sz(19) * 0.8 + 12
-          let cx = x
-          ctx.font = ui.font('mono', 600, 15)
-          for (const chip of it.chips) {
-            const text = String(chip?.text ?? chip).toUpperCase()
-            const cw = ctx.measureText(text).width + 20
-            const ch = sz(15) + 12
-            ctx.strokeStyle = t.lineStrong
-            ctx.lineWidth = 1
-            ctx.strokeRect(cx + 0.5, y + 0.5, cw - 1, ch - 1)
-            ctx.fillStyle = chip?.accent ? t.accent : t.muted
-            ctx.fillText(text, cx + 10, y + ch / 2 + 1)
-            cx += cw + 8
-          }
-        }
-      } else {
-        const cy = r.y + r.h / 2 + 1
-        ctx.font = it.secondary ? ui.font('body', 500, 22) : ui.font('display', on ? 700 : 600, 28)
-        ctx.fillStyle = on ? t.text : it.secondary ? t.muted : t.text2
-        ctx.fillText(it.label, x, cy)
-        if (on) drawAction(ctx, ui, it, right, cy)
-      }
+      // One size of label whether focused or not: the focus changes the row's look, never its shape.
+      const cy = r.y + r.h / 2 + 1
+      ctx.font = it.secondary ? ui.font('body', 500, 22) : ui.font('display', on ? 700 : 600, 28)
+      ctx.fillStyle = on ? t.text : it.secondary ? t.muted : t.text2
+      ctx.fillText(it.label, x, cy)
+      if (on) drawAction(ctx, ui, it, right, cy)
       if (VALUE_TYPES.has(it.type)) {
-        const cy = r.y + Math.min(r.h / 2, 18 + sz(34) * 0.55) + 1
         ctx.font = ui.font('body', 500, 20)
         const v = display(it)
         ctx.textAlign = 'right'
@@ -275,7 +342,64 @@ export function createMenu(items, options = {}) {
       }
       ctx.globalAlpha = 1
     })
+    drawDetail(ctx, ui)
     ctx.restore()
+  }
+
+  /** The focused item's description and chips, in their fixed place under the rows. */
+  function drawDetail(ctx, ui) {
+    const d = detailRect()
+    const it = items[selected]
+    if (!d.h || !it || (!it.description && !it.chips?.length)) return
+    const t = ui.theme
+    const x = d.x + o.padX
+    const maxW = d.w - o.padX * 2
+    let y = d.y + DETAIL_GAP
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    // The description keeps its lines' room even when this item has none, so chips never jump.
+    if (items.some((i) => i.description)) {
+      if (it.description) {
+        ctx.font = ui.font('body', 400, 19)
+        ctx.fillStyle = t.text2
+        wrapLines(ctx, String(it.description), maxW, DETAIL_LINES).forEach((text, n) => ctx.fillText(text, x, y + detailLineHeight() * (n + 0.5)))
+      }
+      y += DETAIL_LINES * detailLineHeight()
+    }
+    if (it.chips?.length) {
+      y += 12
+      let cx = x
+      const ch = chipHeight()
+      ctx.font = ui.font('mono', 600, 15)
+      for (const chip of it.chips) {
+        const text = String(chip?.text ?? chip).toUpperCase()
+        const cw = ctx.measureText(text).width + 20
+        ctx.strokeStyle = t.lineStrong
+        ctx.lineWidth = 1
+        ctx.strokeRect(cx + 0.5, y + 0.5, cw - 1, ch - 1)
+        ctx.fillStyle = chip?.accent ? t.accent : t.muted
+        ctx.fillText(text, cx + 10, y + ch / 2 + 1)
+        cx += cw + 8
+      }
+    }
+  }
+
+  /** `text` broken into at most `max` lines no wider than maxW; the last ends in … if it had to be cut. */
+  function wrapLines(ctx, text, maxW, max) {
+    const lines = []
+    let line = ''
+    for (const word of text.split(/\s+/)) {
+      const next = line ? `${line} ${word}` : word
+      if (line && ctx.measureText(next).width > maxW) {
+        lines.push(line)
+        line = word
+      } else line = next
+    }
+    if (line) lines.push(line)
+    if (lines.length <= max) return lines
+    let last = lines.slice(max - 1).join(' ')
+    while (last.length > 1 && ctx.measureText(`${last}…`).width > maxW) last = last.slice(0, -1).trimEnd()
+    return [...lines.slice(0, max - 1), `${last}…`]
   }
 
   /** The button and its verb at the right of the focused row (controller and keyboard only). */
@@ -299,14 +423,29 @@ export function createMenu(items, options = {}) {
     return ui.glyph(ctx, button, x, y, { bg, fg })
   }
 
-  return {
+  const api = {
     items,
     get selected() {
       return items[selected]
     },
+    /** The index of the item the mouse is over, or -1. */
+    get hovered() {
+      return hovered
+    },
+    /** Whether the items are buttons side by side (direction: 'row'). */
+    get row() {
+      return row
+    },
+    /** How wide the menu needs to be: the row of buttons side by side, or the width it was given. */
+    get contentWidth() {
+      if (!row) return o.width
+      return items.reduce((sum, _, j) => sum + (buttonWidths[j] ?? estimate(j)) + 20, -20)
+    },
     select(id) {
       const i = items.findIndex((it) => it.id === id && !it.disabled)
-      if (i >= 0) selected = i
+      if (i < 0) return
+      selected = i
+      reveal(i)
     },
     value(id) {
       return items.find((it) => it.id === id)?.value
@@ -315,26 +454,40 @@ export function createMenu(items, options = {}) {
      * Move the menu: its centre x and first row's y, as in the options. For a game drawn with
      * fitCanvas's fill, call it from fit.onResize so menus stay centred on fit.w / fit.h.
      */
-    place({ x = o.x, y = o.y + lift, width = o.width, padX = o.padX } = {}) {
+    place({ x = o.x, y = o.y + lift, width = o.width, padX = o.padX, look: newLook } = {}) {
+      if (newLook !== undefined) look = newLook
       o.x = x
       o.y = y - lift
       o.width = width
       o.padX = padX
     },
     rect,
+    /** Where the focused item's description and chips show (the console look): { x, y, w, h }, h 0 when no item has any. */
+    detailRect,
+    /** The whole menu's height: its rows and the place under them. It doesn't change as the focus moves. */
+    get height() {
+      return rowsHeight() + detailHeight()
+    },
     display,
 
     /** Call once per frame. Returns the chosen action item's id, 'back', or null. */
     update(input, dt = 1 / 60) {
       const ny = input.navY ?? (input.pressed('up') ? -1 : input.pressed('down') ? 1 : 0)
       const nx = (input.navX ?? 0) || (input.pressed('rb') ? 1 : input.pressed('lb') ? -1 : 0)
-      if (row) {
+      const nav = look?.nav ?? 'list'
+      const before = selected
+      if (look && nav !== 'list') {
+        // Tiles or buttons laid out by a template: each direction goes to the nearest item that way.
+        if (ny) moveTo(0, ny)
+        else if (nx) moveTo(nx, 0)
+      } else if (row && !look) {
         // Buttons side by side: left and right move between them (up and down once they stack).
         if (nx) move(nx)
         else if (ny && stacked()) move(ny)
       } else if (ny) move(ny)
+      if (selected !== before) reveal(selected)
       const current = items[selected]
-      if (!row && nx && current) change(current, nx)
+      if ((look ? nav === 'list' : !row) && nx && current) change(current, nx)
 
       // Mouse and touch: hover highlights (mouse only), a click or tap chooses or changes.
       const p = input.pointer
@@ -348,7 +501,7 @@ export function createMenu(items, options = {}) {
           selected = over
           const item = items[over]
           const r = rect(over)
-          if (VALUE_TYPES.has(item.type)) change(item, p.x < (consoleStyle ? r.x + r.w * 0.75 : o.x) ? -1 : 1)
+          if (VALUE_TYPES.has(item.type)) change(item, p.x < (look ? r.x + r.w / 2 : consoleStyle ? r.x + r.w * 0.75 : o.x) ? -1 : 1)
           else return choose(item.id)
         }
       }
@@ -367,6 +520,11 @@ export function createMenu(items, options = {}) {
      * and menu.rect(i).
      */
     draw(ctx, opts = '600 30px system-ui, sans-serif') {
+      if (look && opts && typeof opts === 'object' && opts.ui) {
+        o.scale = opts.ui.scale
+        o.minText = opts.ui.minText
+        return look.draw(ctx, { ui: opts.ui, menu: api, box: box(), hovered, rect, display, sz, detail: () => drawDetail(ctx, opts.ui) })
+      }
       if (consoleStyle && opts && typeof opts === 'object' && opts.ui) return drawConsole(ctx, opts.ui)
       const font = typeof opts === 'string' ? opts : opts?.font ?? '600 30px system-ui, sans-serif'
       ctx.save()
@@ -404,6 +562,7 @@ export function createMenu(items, options = {}) {
       ctx.restore()
     }
   }
+  return api
 }
 
 function hexToRgba(hex, a) {

@@ -1,9 +1,12 @@
-// pushplay runtime v10 — replaced by `update-runtime`; don't edit, extend from game.js.
+// pushplay runtime v51 — replaced by `update-runtime`; don't edit, extend from game.js.
 //
 // Sound through three buses (master, music, sfx) with volumes saved in the game's settings.
 // Browsers keep audio silent until the player does something, so the context is unlocked on the
 // first key, tap, click or controller press (the launcher allows autoplay, a plain browser doesn't).
 // Everything mutes while the game is paused by the launcher or hidden, and comes back on resume.
+// When the browser suspends the context later (iOS for a call or Siri, headphones or the output
+// device changing), it is started again as soon as it can be: when its state changes, when the page
+// is shown or focused again, and on the next key, tap, click or controller press.
 //
 //   const audio = createAudio({ settings })      // settings from createSettings(id)
 //   audio.tone({ freq: 660, dur: 0.08 })         // quick synth blip on the sfx bus
@@ -123,9 +126,20 @@ export function createAudio({ settings } = {}) {
 
   if (ctx) {
     const unlock = () => void audio.unlock()
-    addEventListener('keydown', unlock)
-    addEventListener('pointerdown', unlock)
+    for (const type of ['keydown', 'pointerdown', 'touchend', 'click']) addEventListener(type, unlock)
     input.onAnyPress(unlock)
+    // Once the sound has played, a context that stops is the browser's doing, not autoplay's: try to
+    // start it again without waiting for a gesture (a controller press isn't one). Before that, only
+    // gestures try, so a browser that blocks autoplay has nothing to warn about.
+    let everRan = ctx.state === 'running'
+    const recover = () => {
+      if (ctx.state === 'running') everRan = true
+      else if (everRan && !document.hidden) void audio.unlock()
+    }
+    ctx.addEventListener?.('statechange', recover)
+    document.addEventListener('visibilitychange', recover)
+    addEventListener('focus', recover)
+    addEventListener('pageshow', recover)
     input.onPause(() => audio.mute())
     input.onResume(() => {
       if (!document.hidden && !input.paused) audio.unmute()
